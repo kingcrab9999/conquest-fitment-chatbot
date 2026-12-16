@@ -32,7 +32,7 @@ const SHOPIFY_STORE = process.env.SHOPIFY_STORE || 'parts1.myshopify.com';
 const SHOPIFY_CLIENT_ID = process.env.SHOPIFY_CLIENT_ID;
 const SHOPIFY_CLIENT_SECRET = process.env.SHOPIFY_CLIENT_SECRET;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-const ANTHROPIC_MODEL = 'claude-haiku-4-5-20251001'; // cheap model, this is a structured extraction task
+const ANTHROPIC_MODEL = 'claude-haiku-5-5'; // cheap model, this is a structured extraction task
 const CONCURRENCY_LIMIT = 3; // matches the limit already used in bulk.js
 const API_VERSION = '2024-10';
 const LOG_FILE = path.join(__dirname, 'fitment-extraction-log.jsonl');
@@ -112,7 +112,14 @@ async function fetchAllProducts(token) {
   while (hasNextPage) {
     const data = await shopifyGraphQL(token, PRODUCTS_QUERY, { cursor });
     for (const edge of data.products.edges) {
-      products.push(edge.node);
+      const node = edge.node;
+      // Keep memory small: the server only has ~250MB of heap and ~14k full
+      // descriptions don't fit. Fingerprint now, and keep the description only
+      // for products that actually need the AI this run.
+      node._hash = computeSourceHash(node);
+      const keep = needsExtraction(node) || listingChanged(node) || forcedHandles().includes((node.handle || '').toLowerCase());
+      if (!keep) node.descriptionHtml = null;
+      products.push(node);
     }
     hasNextPage = data.products.pageInfo.hasNextPage;
     cursor = data.products.pageInfo.endCursor;
@@ -191,6 +198,10 @@ async function extractFitment(product) {
 // Fingerprint of exactly what the AI reads (title + tags + first 2000 chars of
 // the description). When it changes, the stored fitment data is out of date.
 function sourceHash(product) {
+  return product._hash || computeSourceHash(product);
+}
+
+function computeSourceHash(product) {
   const text = [product.title, (product.tags || []).join(','), stripHtml(product.descriptionHtml).slice(0, 2000)].join('\n');
   return crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
 }
